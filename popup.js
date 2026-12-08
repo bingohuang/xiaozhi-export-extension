@@ -5,6 +5,7 @@
     notice: document.getElementById('notice'),
     noticeText: document.getElementById('noticeText'),
     openConsole: document.getElementById('openConsole'),
+    openConsoleTop: document.getElementById('openConsoleTop'),
     retry: document.getElementById('retry'),
     agentsPanel: document.getElementById('agentsPanel'),
     agentList: document.getElementById('agentList'),
@@ -130,8 +131,8 @@
 
   function loginNotice(res) {
     var state = res && res.state;
-    if (state === 'NO_TAB') return '还没打开小智控制台，正在为你跳转过去。登录后重新点一次扩展图标，就能导出聊天记录。';
-    if (state === 'AUTH') return '小智控制台还没登录，所以拿不到你的聊天记录。正在跳转到登录页，登录后重新点一次扩展图标。';
+    if (state === 'NO_TAB') return '还没打开小智控制台，登录后才能拿到聊天记录。点「打开小智控制台」过去登录，登录完回来点「重新检测」。';
+    if (state === 'AUTH') return '小智控制台还没登录，所以拿不到你的聊天记录。点「打开小智控制台」去登录，登录完回来点「重新检测」。';
     if (state === 'PENDING') return '控制台页面还在加载，稍等会自动重新检测；也可以点「重新检测」。';
     return (res && res.message) || '检测登录状态失败，请点「重新检测」重试。';
   }
@@ -145,13 +146,14 @@
     }, LOGIN_POLL_MS);
   }
 
-  /* 点开图标就走这一条路：已登录直接出列表；没登录先提示，再自动跳到控制台。 */
-  async function ensureLoginThenLoad() {
+  /* 点开图标就走这一条路：已登录直接出列表；没登录就停在提示上，等用户自己点按钮跳转。
+     这里不能替用户跳：切走标签页会把弹窗顶掉，用户就来不及看提示、点按钮了。 */
+  async function checkLoginThenLoad() {
     stopPolling();
     els.noticeText.textContent = '正在检测小智控制台的登录状态…';
     show(els.notice);
 
-    var res = await send({ type: 'ENSURE_CONSOLE' });
+    var res = await send({ type: 'CHECK_LOGIN' });
     if (res && res.loggedIn) { await loadAgents(); return; }
 
     els.noticeText.textContent = loginNotice(res);
@@ -262,8 +264,9 @@
   });
   els.cancel.addEventListener('click', function () { send({ type: 'CANCEL_EXPORT' }); });
   els.again.addEventListener('click', loadAgents);
-  els.retry.addEventListener('click', ensureLoginThenLoad);
+  els.retry.addEventListener('click', checkLoginThenLoad);
   els.openConsole.addEventListener('click', function () { send({ type: 'OPEN_CONSOLE' }); });
+  els.openConsoleTop.addEventListener('click', function () { send({ type: 'OPEN_CONSOLE' }); });
 
   /* 打开弹窗时如果后台还在跑，直接显示进度，不要打断。 */
   send({ type: 'GET_STATE' }).then(function (state) {
@@ -273,6 +276,6 @@
       startPolling();
       return;
     }
-    ensureLoginThenLoad();
+    checkLoginThenLoad();
   });
 })();

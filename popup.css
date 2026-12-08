@@ -20,7 +20,21 @@ body {
   background: var(--bg);
 }
 
+.head-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
 .head h1 { margin: 0; font-size: 15px; }
+button.link {
+  flex: none;
+  padding: 4px 8px;
+  font-size: 12px;
+  background: #f3f4f6;
+  color: var(--fg);
+}
+button.link:hover { background: #e5e7eb; }
 .sub { margin: 2px 0 12px; color: var(--muted); font-size: 12px; }
 
 section { margin-top: 4px; }

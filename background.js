@@ -14,7 +14,6 @@ var BADGE_TEXT = '!';
 var BADGE_COLOR = '#e5484d';
 var DEFAULT_TITLE = '小智聊天记录导出';
 var LOGIN_TITLE = '还没登录小智控制台，登录后才能导出聊天记录';
-var JUMP_DELAY_MS = 700;
 
 var tokenCache = { token: null, tabId: null };
 var cancelRequested = false;
@@ -529,20 +528,6 @@ async function handleMessage(msg) {
     case 'CHECK_LOGIN': {
       var checked = await refreshBadge();
       return checked || { state: 'ERROR', loggedIn: false, message: '检测登录状态失败' };
-    }
-    case 'ENSURE_CONSOLE': {
-      var probe = await refreshBadge();
-      if (probe && probe.loggedIn) return { ok: true, jumped: false, state: 'OK', loggedIn: true };
-      /* 稍等一下再切走焦点：弹窗里的提示先让用户看到，弹窗被顶掉后跳转照常进行。 */
-      setTimeout(function () { ensureConsoleTab().catch(function () {}); }, JUMP_DELAY_MS);
-      return {
-        ok: true,
-        jumped: true,
-        state: probe ? probe.state : 'ERROR',
-        loggedIn: false,
-        message: probe ? probe.message : '检测登录状态失败',
-        delayMs: JUMP_DELAY_MS
-      };
     }
     case 'OPEN_CONSOLE': {
       var jumped = await ensureConsoleTab();
