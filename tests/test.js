@@ -253,6 +253,28 @@ test('后台不使用 Service Worker 里不存在的 URL.createObjectURL', () =>
   assert.ok(manifest.permissions.includes('storage'));
 });
 
+test('点开图标时自动跳到控制台，并用徽标提醒登录', () => {
+  const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+
+  assert.ok(bg.includes("case 'ENSURE_CONSOLE'"), '后台要有自动跳转入口');
+  assert.ok(bg.includes("case 'CHECK_LOGIN'"), '后台要能单独检测登录状态');
+  assert.ok(/setTimeout\(function \(\) \{ ensureConsoleTab\(\)/.test(bg), '跳转由后台发起，弹窗被顶掉也能跳');
+  assert.ok(bg.includes('chrome.tabs.onUpdated.addListener'), '控制台加载完要重新检测登录');
+  assert.ok(bg.includes('chrome.action.setBadgeText'), '未登录要在图标上挂提醒');
+  assert.ok(/if \(probe\.loggedIn\) \{\s*await chrome\.action\.setBadgeText\(\{ text: '' \}\)/.test(bg), '登录后要清掉徽标');
+  assert.ok(bg.includes('func: readPageToken'), '凭证仍然只在页面里读');
+
+  assert.ok(popup.includes("type: 'ENSURE_CONSOLE'"), '弹窗打开就走检测 + 跳转');
+  assert.ok(popup.includes("type: 'CHECK_LOGIN'"), '弹窗开着时要轮询登录状态');
+  assert.ok(popup.includes('ensureLoginThenLoad();'), '入口不再直接拉列表');
+  assert.ok(/els\.retry\.addEventListener\('click', ensureLoginThenLoad\)/.test(popup), '重新检测走同一条路');
+
+  assert.equal(manifest.action.default_popup, 'popup.html', '仍然用弹窗承载界面');
+  assert.ok(manifest.host_permissions.includes('https://xiaozhi.me/*'));
+});
+
 (async () => {
   let failed = 0;
   for (const t of tests) {

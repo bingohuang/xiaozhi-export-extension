@@ -10,6 +10,11 @@ var DOWNLOAD_SETTLE_MS = 30000;
 var KEEPALIVE_MS = 20000;
 var DATA_URL_LIMIT = 1500000;
 var STATE_KEY = 'xzExportState';
+var BADGE_TEXT = '!';
+var BADGE_COLOR = '#e5484d';
+var DEFAULT_TITLE = '小智聊天记录导出';
+var LOGIN_TITLE = '还没登录小智控制台，登录后才能导出聊天记录';
+var JUMP_DELAY_MS = 700;
 
 var tokenCache = { token: null, tabId: null };
 var cancelRequested = false;
@@ -87,38 +92,101 @@ async function findConsoleTab() {
   return consoleTabs[0] || tabs[0];
 }
 
-/* 凭证只在页面里读，不写进任何存储；扩展内部用完即弃。 */
-async function readToken() {
+function readPageToken() {
+  try { return localStorage.getItem('token'); } catch (err) { return null; }
+}
+
+/* 探测登录状态，不抛错：弹窗要区分「没开页面 / 没登录 / 页面还没加载好」。 */
+async function probeLogin() {
   var tab = await findConsoleTab();
   if (!tab) {
-    var missing = new Error('未找到小智控制台页面，请先打开 ' + CONSOLE_URL + ' 并登录');
-    missing.code = 'NO_TAB';
-    throw missing;
+    return { state: 'NO_TAB', loggedIn: false, tabId: null, url: null, message: '还没有打开小智控制台页面' };
   }
 
   var results;
   try {
     results = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
-      func: function () {
-        try { return localStorage.getItem('token'); } catch (err) { return null; }
-      }
+      func: readPageToken
     });
   } catch (err) {
-    var failed = new Error('读取登录状态失败：' + (err && err.message ? err.message : String(err)));
-    failed.code = 'SCRIPT';
-    throw failed;
+    return {
+      state: 'PENDING',
+      loggedIn: false,
+      tabId: tab.id,
+      url: tab.url || null,
+      message: '读取登录状态失败：' + (err && err.message ? err.message : String(err))
+    };
   }
 
   var token = results && results[0] ? results[0].result : null;
   if (!token) {
-    var auth = new Error('小智控制台未登录，请先在页面上登录后重试');
-    auth.code = 'AUTH';
-    throw auth;
+    return { state: 'AUTH', loggedIn: false, tabId: tab.id, url: tab.url || null, message: '小智控制台还没登录' };
   }
+
   tokenCache = { token: token, tabId: tab.id };
-  return token;
+  return { state: 'OK', loggedIn: true, tabId: tab.id, url: tab.url || null, message: '' };
 }
+
+/* 凭证只在页面里读，不写进任何存储；扩展内部用完即弃。 */
+async function readToken() {
+  var probe = await probeLogin();
+  if (probe.loggedIn) return tokenCache.token;
+
+  var message = probe.message;
+  if (probe.state === 'NO_TAB') message = '未找到小智控制台页面，请先打开 ' + CONSOLE_URL + ' 并登录';
+  if (probe.state === 'AUTH') message = '小智控制台未登录，请先在页面上登录后重试';
+
+  var err = new Error(message);
+  err.code = probe.state === 'PENDING' ? 'SCRIPT' : probe.state;
+  throw err;
+}
+
+/* ---------- 登录徽标与自动跳转 ---------- */
+
+/* 图标上挂一个红色「!」：弹窗被跳转顶掉之后提醒还在，登录成功就自动消掉。 */
+var badgeChain = Promise.resolve();
+
+function refreshBadge() {
+  badgeChain = badgeChain.then(async function () {
+    var probe;
+    try { probe = await probeLogin(); } catch (err) { return null; }
+    try {
+      if (probe.loggedIn) {
+        await chrome.action.setBadgeText({ text: '' });
+        await chrome.action.setTitle({ title: DEFAULT_TITLE });
+      } else {
+        await chrome.action.setBadgeText({ text: BADGE_TEXT });
+        await chrome.action.setBadgeBackgroundColor({ color: BADGE_COLOR });
+        await chrome.action.setTitle({ title: LOGIN_TITLE });
+      }
+    } catch (err) { /* 徽标设不上不影响导出 */ }
+    return probe;
+  }).catch(function () { return null; });
+  return badgeChain;
+}
+
+/* 跳到控制台：已有页面就切过去并置前，没有就新开一个。 */
+async function ensureConsoleTab() {
+  var tab = await findConsoleTab();
+  if (tab) {
+    try { await chrome.tabs.update(tab.id, { active: true }); } catch (err) { /* 标签页可能刚被关掉 */ }
+    if (tab.windowId != null) {
+      try { await chrome.windows.update(tab.windowId, { focused: true }); } catch (err) { /* 同上 */ }
+    }
+    return { tabId: tab.id, created: false };
+  }
+  var created = await chrome.tabs.create({ url: CONSOLE_URL, active: true });
+  return { tabId: created.id, created: true };
+}
+
+/* 控制台页面加载完就重新看一眼登录状态：登录成功后徽标自动消失，下次点开图标直接出列表。 */
+chrome.tabs.onUpdated.addListener(function (tabId, changeInfo, tab) {
+  if (!changeInfo || changeInfo.status !== 'complete') return;
+  var url = (tab && tab.url) || changeInfo.url || '';
+  if (url.indexOf('https://xiaozhi.me/') !== 0) return;
+  refreshBadge();
+});
 
 async function ensureToken(force) {
   if (!force && tokenCache.token) return tokenCache.token;
@@ -458,9 +526,28 @@ async function handleMessage(msg) {
     case 'CANCEL_EXPORT':
       cancelRequested = true;
       return { ok: true };
-    case 'OPEN_CONSOLE':
-      await chrome.tabs.create({ url: CONSOLE_URL });
-      return { ok: true };
+    case 'CHECK_LOGIN': {
+      var checked = await refreshBadge();
+      return checked || { state: 'ERROR', loggedIn: false, message: '检测登录状态失败' };
+    }
+    case 'ENSURE_CONSOLE': {
+      var probe = await refreshBadge();
+      if (probe && probe.loggedIn) return { ok: true, jumped: false, state: 'OK', loggedIn: true };
+      /* 稍等一下再切走焦点：弹窗里的提示先让用户看到，弹窗被顶掉后跳转照常进行。 */
+      setTimeout(function () { ensureConsoleTab().catch(function () {}); }, JUMP_DELAY_MS);
+      return {
+        ok: true,
+        jumped: true,
+        state: probe ? probe.state : 'ERROR',
+        loggedIn: false,
+        message: probe ? probe.message : '检测登录状态失败',
+        delayMs: JUMP_DELAY_MS
+      };
+    }
+    case 'OPEN_CONSOLE': {
+      var jumped = await ensureConsoleTab();
+      return { ok: true, tabId: jumped.tabId, created: jumped.created };
+    }
     default:
       return { error: 'UNKNOWN', message: '未知指令' };
   }

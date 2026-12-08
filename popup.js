@@ -105,7 +105,12 @@
     stopPolling();
     var res = await send({ type: 'GET_AGENTS' });
     if (!res || res.error) {
-      els.noticeText.textContent = (res && res.message) || '无法读取智能体列表';
+      if (res && (res.error === 'NO_TAB' || res.error === 'AUTH')) {
+        els.noticeText.textContent = loginNotice({ state: res.error });
+        startLoginPolling();
+      } else {
+        els.noticeText.textContent = (res && res.message) || '无法读取智能体列表';
+      }
       show(els.notice);
       return;
     }
@@ -117,6 +122,40 @@
     }
     renderAgents();
     show(els.agentsPanel);
+  }
+
+  /* ---------- 登录检测与自动跳转 ---------- */
+
+  var LOGIN_POLL_MS = 2000;
+
+  function loginNotice(res) {
+    var state = res && res.state;
+    if (state === 'NO_TAB') return '还没打开小智控制台，正在为你跳转过去。登录后重新点一次扩展图标，就能导出聊天记录。';
+    if (state === 'AUTH') return '小智控制台还没登录，所以拿不到你的聊天记录。正在跳转到登录页，登录后重新点一次扩展图标。';
+    if (state === 'PENDING') return '控制台页面还在加载，稍等会自动重新检测；也可以点「重新检测」。';
+    return (res && res.message) || '检测登录状态失败，请点「重新检测」重试。';
+  }
+
+  /* 弹窗开着时每两秒看一眼：登录好了就自动出列表，不用手动点。 */
+  function startLoginPolling() {
+    stopPolling();
+    pollTimer = setInterval(async function () {
+      var res = await send({ type: 'CHECK_LOGIN' });
+      if (res && res.loggedIn) { stopPolling(); loadAgents(); }
+    }, LOGIN_POLL_MS);
+  }
+
+  /* 点开图标就走这一条路：已登录直接出列表；没登录先提示，再自动跳到控制台。 */
+  async function ensureLoginThenLoad() {
+    stopPolling();
+    els.noticeText.textContent = '正在检测小智控制台的登录状态…';
+    show(els.notice);
+
+    var res = await send({ type: 'ENSURE_CONSOLE' });
+    if (res && res.loggedIn) { await loadAgents(); return; }
+
+    els.noticeText.textContent = loginNotice(res);
+    startLoginPolling();
   }
 
   /* ---------- 导出与进度 ---------- */
@@ -223,7 +262,7 @@
   });
   els.cancel.addEventListener('click', function () { send({ type: 'CANCEL_EXPORT' }); });
   els.again.addEventListener('click', loadAgents);
-  els.retry.addEventListener('click', loadAgents);
+  els.retry.addEventListener('click', ensureLoginThenLoad);
   els.openConsole.addEventListener('click', function () { send({ type: 'OPEN_CONSOLE' }); });
 
   /* 打开弹窗时如果后台还在跑，直接显示进度，不要打断。 */
@@ -234,6 +273,6 @@
       startPolling();
       return;
     }
-    loadAgents();
+    ensureLoginThenLoad();
   });
 })();
