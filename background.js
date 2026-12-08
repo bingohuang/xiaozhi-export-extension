@@ -2,7 +2,6 @@
 importScripts('api.js', 'markdown.js');
 
 var CONSOLE_URL = 'https://xiaozhi.me/console/agents';
-var EXPORT_DIR = '小智聊天记录';
 var REQUEST_GAP_MS = 120;
 var REQUEST_TIMEOUT_MS = 20000;
 var DOWNLOAD_START_TIMEOUT_MS = 20000;
@@ -491,13 +490,13 @@ async function runExport(agentIds, options) {
     var jobs;
     if (merge || items.length <= 1) {
       jobs = [{
-        name: EXPORT_DIR + '/' + XzMarkdown.buildExportFileName(selected, now),
+        name: XzMarkdown.buildExportFileName(selected, now),
         text: XzMarkdown.buildExportMarkdown(items, { includeTools: includeTools, exportedAt: exportedAt })
       }];
     } else {
       jobs = items.map(function (item) {
         return {
-          name: EXPORT_DIR + '/' + XzMarkdown.buildExportFileName([item.agent], now),
+          name: XzMarkdown.buildExportFileName([item.agent], now),
           text: XzMarkdown.buildAgentMarkdown(item.agent, item.sessions, { includeTools: includeTools, exportedAt: exportedAt })
         };
       });

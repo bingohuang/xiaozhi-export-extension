@@ -120,7 +120,7 @@
       return;
     }
     if (count === 1) {
-      els.exportHint.textContent = '选中 1 个智能体，导出为一个 Markdown 文件' + suffix;
+      els.exportHint.textContent = '导出 1 个智能体，导出为一个 Markdown 文件' + suffix;
       return;
     }
     els.exportHint.textContent = els.mergeExport.checked

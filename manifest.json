@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "小智聊天记录导出",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "读取小智控制台（xiaozhi.me）的所有智能体及其历史聊天记录，导出为 Markdown 文件到本地。",
   "permissions": [
     "downloads",
