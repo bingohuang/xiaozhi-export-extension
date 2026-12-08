@@ -5,6 +5,7 @@
 [![Manifest V3](https://img.shields.io/badge/Chrome-Manifest%20V3-4285F4?logo=googlechrome&logoColor=white)](https://developer.chrome.com/docs/extensions/mv3/)
 [![零依赖](https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E6%97%B6%E4%BE%9D%E8%B5%96-0-brightgreen)](#开发)
 [![单元测试](https://img.shields.io/badge/%E5%8D%95%E5%85%83%E6%B5%8B%E8%AF%95-25%20%E9%A1%B9%E9%80%9A%E8%BF%87-blue)](#开发)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
 自己折腾小智（xiaozhi.me）智能体久了，聊天记录越攒越多，控制台里却只能一条条翻看。
 这个浏览器扩展插件把「全部 Agents 的全部会话」一次性拉下来，整理成结构清晰的 Markdown，
@@ -45,7 +46,7 @@
 
 2. 打开 Chrome，地址栏输入 `chrome://extensions`，打开右上角的**开发者模式**。
 
-3. 点**加载已解压的扩展程序**，选择刚才克隆下来的目录。
+3. 点**加载已解压的扩展程序**，选择刚才克隆下来的 `xiaozhi-export-extension` 目录。
 
 > 建议点一下扩展列表里的图钉，把它固定到工具栏，后面用起来顺手。
 >
@@ -255,7 +256,8 @@ background Service Worker（取凭证 · 编排导出 · 落盘 · 汇报进度�
 ├── popup.html/js/css    弹窗界面：列表、选项、进度、结果
 ├── icons/               16 / 32 / 48 / 128 图标
 ├── tests/test.js        单元测试（Node 直接跑，无需构建）
-└── tools/make_icons.py  重新生成图标（只用 Python 标准库）
+├── tools/make_icons.py  重新生成图标（只用 Python 标准库）
+└── LICENSE              MIT 开源协议
 ```
 
 ---
@@ -275,7 +277,9 @@ python3 tools/make_icons.py
 改动约定：
 
 - 改完代码在 `chrome://extensions` 刷新扩展验证；
-- 涉及接口或渲染的改动，请同步更新 `tests/test.js` 里对应的用例。
+- 涉及接口或渲染的改动，请同步更新 `tests/test.js` 里对应的用例；
+- 每次改动同步更新 `manifest.json` 的 `version`（语义化版本：修复 / 小改升 patch，新增功能升 minor，
+  不兼容或大改升 major），刷新扩展后好确认确实重新加载了。
 
 ---
 
@@ -302,5 +306,10 @@ python3 tools/make_icons.py
 
 ## 开源协议
 
-仓库目前还没有附带 `LICENSE` 文件——在补上之前，默认按著作权法保留所有权利。
-想让别人放心使用、二次开发，建议补一个 MIT 协议。
+本项目基于 [MIT 协议](./LICENSE) 开源。
+
+简单说：你可以自由地使用、复制、修改、合并、发布、分发甚至商用本项目的代码，
+唯一的要求是在分发时保留版权声明和许可声明；作者不提供任何担保，使用风险自负。
+
+注意：MIT 协议覆盖的是**本仓库的源码**。小智（xiaozhi.me）的商标、接口与其上的数据
+归各自权利人所有，本项目与其无任何关联。
