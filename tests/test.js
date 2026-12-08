@@ -1,0 +1,170 @@
+/* 单元测试：node tests/test.js
+   覆盖接口分页、鉴权失败、重试，以及 Markdown 渲染规则。 */
+'use strict';
+
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const root = path.join(__dirname, '..');
+const sandbox = { setTimeout, clearTimeout, console };
+sandbox.self = sandbox;
+vm.createContext(sandbox);
+for (const file of ['api.js', 'markdown.js']) {
+  vm.runInContext(fs.readFileSync(path.join(root, file), 'utf8'), sandbox, { filename: file });
+}
+const { XzApi, XzMarkdown } = sandbox;
+
+function fakeFetch(handler) {
+  const calls = [];
+  const fn = async (url, init) => {
+    calls.push({ url: new URL(url), init });
+    const res = await handler(new URL(url), init, calls.length);
+    return { ok: res.status >= 200 && res.status < 300, status: res.status, json: async () => res.body };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+const tests = [];
+function test(name, fn) { tests.push({ name, fn }); }
+
+test('智能体列表按 hasMore 翻页，并带上鉴权头', async () => {
+  const fetchImpl = fakeFetch((url, init) => {
+    const page = Number(url.searchParams.get('page'));
+    assert.equal(url.searchParams.get('pageSize'), '100');
+    assert.equal(init.headers.Authorization, 'Bearer T');
+    return {
+      status: 200,
+      body: { success: true, data: [{ id: page, agent_name: 'a' + page }], pagination: { total: 150, current: page, pageSize: 100, hasMore: page < 2 } }
+    };
+  });
+  const agents = await XzApi.listAgents({ token: 'T', fetchImpl });
+  assert.strictEqual(agents.map(a => a.id).join(','), '1,2');
+  assert.equal(fetchImpl.calls.length, 2);
+});
+
+test('会话列表按 totalPages 翻页', async () => {
+  const fetchImpl = fakeFetch((url) => {
+    const page = Number(url.searchParams.get('page'));
+    assert.equal(url.searchParams.get('agentId'), '42');
+    return {
+      status: 200,
+      body: { success: true, data: { list: [{ id: page }], pagination: { total: 250, page, totalPages: 3, limit: 100 } } }
+    };
+  });
+  const chats = await XzApi.listChats(42, { token: 'T', fetchImpl });
+  assert.equal(chats.length, 3);
+  assert.equal(fetchImpl.calls.length, 3);
+});
+
+test('消息列表默认带工具调用，可关闭', async () => {
+  const fetchImpl = fakeFetch((url) => ({
+    status: 200,
+    body: { success: true, data: { list: [{ id: 1, role: 'user' }], pagination: { total: 1, page: 1, totalPages: 1 } } }
+  }));
+  await XzApi.listMessages(7, { token: 'T', fetchImpl });
+  await XzApi.listMessages(7, { token: 'T', fetchImpl }, { includeTools: false });
+  assert.equal(fetchImpl.calls[0].url.searchParams.get('includeTools'), '1');
+  assert.equal(fetchImpl.calls[0].url.searchParams.get('order'), 'asc');
+  assert.equal(fetchImpl.calls[1].url.searchParams.get('includeTools'), '0');
+});
+
+test('会话计数只请求一页', async () => {
+  const fetchImpl = fakeFetch(() => ({
+    status: 200,
+    body: { success: true, data: { list: [{ id: 1 }], pagination: { total: 537, page: 1, totalPages: 6 } } }
+  }));
+  const count = await XzApi.countChats(42, { token: 'T', fetchImpl });
+  assert.equal(count, 537);
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
+test('登录失效直接报错，不重试', async () => {
+  const fetchImpl = fakeFetch(() => ({ status: 401, body: { success: false, message: 'unauthorized' } }));
+  await assert.rejects(
+    () => XzApi.apiGet('/api/agents', { token: 'T', fetchImpl }),
+    (err) => err.status === 401 && /登录/.test(err.message)
+  );
+  assert.equal(fetchImpl.calls.length, 1);
+});
+
+test('5xx 会重试后成功', async () => {
+  const fetchImpl = fakeFetch((url, init, n) => {
+    if (n === 1) return { status: 503, body: { success: false, message: 'busy' } };
+    return { status: 200, body: { success: true, data: [] } };
+  });
+  const body = await XzApi.apiGet('/api/agents', { token: 'T', fetchImpl, retries: 1 });
+  assert.deepStrictEqual(body.data, []);
+  assert.equal(fetchImpl.calls.length, 2);
+});
+
+const sampleAgent = { id: 2755917, agent_name: '大肥鱼', llm_model: 'deepseek', tts_voice: 'zh_male' };
+const sampleSessions = [{
+  chat: { id: 97773013, created_at: '2026-12-03T11:13:38.000Z', msg_count: 3, model: 'deepseek', token_count: 37721, duration: 67, chat_summary: { title: '用户询问杭州今日天气情况' } },
+  messages: [
+    { id: 1, role: 'user', content: '火的。', created_at: '2026-12-03T11:12:33.000Z', name: 'uncertain', url: 'https://example.com/a.wav' },
+    { id: 2, role: 'assistant', content: '好嘞！', created_at: '2026-12-03T11:12:33.000Z', name: '小智' },
+    { id: 3, role: 'tool', content: JSON.stringify([{ tool_call_id: 'c1', name: 'get_weather', arguments: { city: '杭州' }, result: { success: true } }]), created_at: '2026-12-03T11:13:30.000Z' }
+  ]
+}];
+
+test('Markdown 包含标题、统计、说话人、语音链接和工具调用', () => {
+  const md = XzMarkdown.buildAgentMarkdown(sampleAgent, sampleSessions, { includeTools: true, exportedAt: '2026-12-08T12:00:00.000Z' });
+  assert.ok(md.startsWith('# 大肥鱼 · 聊天记录'));
+  assert.ok(md.includes('- 智能体 ID：2755917'));
+  assert.ok(md.includes('- 会话数：1'));
+  assert.ok(md.includes('- 消息数：3'));
+  assert.ok(md.includes('## 会话 1：用户询问杭州今日天气情况'));
+  assert.ok(md.includes('**用户**'));
+  assert.ok(md.includes('**小智**'));
+  assert.ok(md.includes('🔊 [语音原声](https://example.com/a.wav)'));
+  assert.ok(md.includes('🔧 工具调用 `get_weather`'));
+  assert.ok(md.includes('"city": "杭州"'));
+  assert.ok(md.includes('时长：1 分 7 秒'));
+});
+
+test('关闭工具调用后不输出工具块', () => {
+  const md = XzMarkdown.buildAgentMarkdown(sampleAgent, sampleSessions, { includeTools: false });
+  assert.ok(!md.includes('工具调用'));
+  assert.ok(md.includes('**小智**'));
+});
+
+test('无会话、标题缺失、内容为空都能安全渲染', () => {
+  const empty = XzMarkdown.buildAgentMarkdown({ agent_name: '空' }, [], {});
+  assert.ok(empty.includes('该智能体暂无历史对话'));
+  const noTitle = XzMarkdown.buildAgentMarkdown(sampleAgent, [{ chat: { id: 1, created_at: null }, messages: [{ role: 'user', content: '', created_at: null }] }], {});
+  assert.ok(noTitle.includes('未命名会话'));
+  assert.ok(noTitle.includes('未知时间'));
+  assert.ok(noTitle.includes('_（空消息）_'));
+});
+
+test('正文里的代码围栏不会提前闭合', () => {
+  const md = XzMarkdown.buildAgentMarkdown(sampleAgent, [{
+    chat: { id: 1, created_at: '2026-12-03T11:13:38.000Z' },
+    messages: [{ role: 'tool', content: JSON.stringify([{ name: 'x', result: { text: 'a```b' } }]), created_at: '2026-12-03T11:13:38.000Z' }]
+  }], { includeTools: true });
+  assert.ok(md.includes('````json'));
+});
+
+test('文件名清洗掉路径分隔符等字符', () => {
+  assert.equal(XzMarkdown.safeFileName('a/b:c*d?e"f<g>h|i'), 'a_b_c_d_e_f_g_h_i');
+  assert.equal(XzMarkdown.safeFileName('  '), '未命名');
+  assert.equal(XzMarkdown.safeFileName(null), '未命名');
+});
+
+(async () => {
+  let failed = 0;
+  for (const t of tests) {
+    try {
+      await t.fn();
+      console.log('  ok  ' + t.name);
+    } catch (err) {
+      failed++;
+      console.error('FAIL  ' + t.name + '\n' + (err && err.stack ? err.stack : err));
+    }
+  }
+  console.log('\n' + (tests.length - failed) + ' / ' + tests.length + ' 通过');
+  process.exit(failed ? 1 : 0);
+})();

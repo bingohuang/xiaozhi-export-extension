@@ -1,0 +1,211 @@
+(function () {
+  'use strict';
+
+  var els = {
+    notice: document.getElementById('notice'),
+    noticeText: document.getElementById('noticeText'),
+    openConsole: document.getElementById('openConsole'),
+    retry: document.getElementById('retry'),
+    agentsPanel: document.getElementById('agentsPanel'),
+    agentList: document.getElementById('agentList'),
+    selectAll: document.getElementById('selectAll'),
+    summary: document.getElementById('summary'),
+    includeTools: document.getElementById('includeTools'),
+    exportSelected: document.getElementById('exportSelected'),
+    exportAll: document.getElementById('exportAll'),
+    progressPanel: document.getElementById('progressPanel'),
+    progressTitle: document.getElementById('progressTitle'),
+    progressDetail: document.getElementById('progressDetail'),
+    meterFill: document.getElementById('meterFill'),
+    cancel: document.getElementById('cancel'),
+    resultPanel: document.getElementById('resultPanel'),
+    resultTitle: document.getElementById('resultTitle'),
+    fileList: document.getElementById('fileList'),
+    again: document.getElementById('again')
+  };
+
+  var agents = [];
+  var pollTimer = null;
+
+  function send(msg) {
+    return new Promise(function (resolve) {
+      chrome.runtime.sendMessage(msg, function (response) {
+        if (chrome.runtime.lastError) {
+          resolve({ error: 'ERROR', message: chrome.runtime.lastError.message });
+          return;
+        }
+        resolve(response || { error: 'ERROR', message: '后台没有响应' });
+      });
+    });
+  }
+
+  function show(panel) {
+    [els.notice, els.agentsPanel, els.progressPanel, els.resultPanel].forEach(function (p) {
+      p.hidden = (p !== panel);
+    });
+  }
+
+  function stopPolling() {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+  }
+
+  /* ---------- 智能体列表 ---------- */
+
+  function renderAgents() {
+    els.agentList.textContent = '';
+    agents.forEach(function (agent) {
+      var li = document.createElement('li');
+      var label = document.createElement('label');
+
+      var box = document.createElement('input');
+      box.type = 'checkbox';
+      box.value = String(agent.id);
+      box.className = 'agent-check';
+      box.addEventListener('change', syncSelectAll);
+
+      var name = document.createElement('span');
+      name.className = 'name';
+      name.textContent = agent.name;
+
+      var meta = document.createElement('span');
+      meta.className = 'meta';
+      var parts = [];
+      if (agent.chatCount != null) parts.push(agent.chatCount + ' 个会话');
+      if (agent.model) parts.push(agent.model);
+      meta.textContent = parts.join(' · ');
+
+      label.appendChild(box);
+      label.appendChild(name);
+      label.appendChild(meta);
+      li.appendChild(label);
+      els.agentList.appendChild(li);
+    });
+    syncSelectAll();
+  }
+
+  function checks() {
+    return Array.prototype.slice.call(document.querySelectorAll('.agent-check'));
+  }
+
+  function syncSelectAll() {
+    var boxes = checks();
+    var picked = boxes.filter(function (b) { return b.checked; }).length;
+    els.selectAll.checked = boxes.length > 0 && picked === boxes.length;
+    els.selectAll.indeterminate = picked > 0 && picked < boxes.length;
+    els.exportSelected.disabled = picked === 0;
+    els.summary.textContent = '共 ' + agents.length + ' 个智能体';
+  }
+
+  function selectedIds() {
+    return checks().filter(function (b) { return b.checked; }).map(function (b) { return Number(b.value); });
+  }
+
+  async function loadAgents() {
+    stopPolling();
+    var res = await send({ type: 'GET_AGENTS' });
+    if (!res || res.error) {
+      els.noticeText.textContent = (res && res.message) || '无法读取智能体列表';
+      show(els.notice);
+      return;
+    }
+    agents = res.agents || [];
+    if (!agents.length) {
+      els.noticeText.textContent = '这个账号下还没有智能体。';
+      show(els.notice);
+      return;
+    }
+    renderAgents();
+    show(els.agentsPanel);
+  }
+
+  /* ---------- 导出与进度 ---------- */
+
+  function startExport(ids) {
+    if (!ids.length) return;
+    send({
+      type: 'START_EXPORT',
+      agentIds: ids,
+      options: { includeTools: els.includeTools.checked }
+    }).then(function () {
+      show(els.progressPanel);
+      renderProgress({ status: 'running', done: 0, total: ids.length, agentName: '', chatIndex: 0, chatTotal: 0, messages: 0 });
+      startPolling();
+    });
+  }
+
+  function renderProgress(state) {
+    els.progressTitle.textContent = state.agentName
+      ? '正在导出：' + state.agentName
+      : '正在准备导出…';
+    var detail = '智能体 ' + (state.done || 0) + ' / ' + (state.total || 0);
+    if (state.chatTotal) detail += ' · 会话 ' + state.chatIndex + ' / ' + state.chatTotal;
+    if (state.messages) detail += ' · 已取 ' + state.messages + ' 条消息';
+    els.progressDetail.textContent = detail;
+
+    var pct = 0;
+    if (state.total) {
+      var perAgent = state.chatTotal ? (state.chatIndex / state.chatTotal) : 0;
+      pct = Math.round(((state.done + (state.status === 'running' ? perAgent : 0)) / state.total) * 100);
+    }
+    els.meterFill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+  }
+
+  function renderResult(state) {
+    if (state.status === 'error') {
+      els.noticeText.textContent = '导出失败：' + (state.error || '未知错误');
+      show(els.notice);
+      return;
+    }
+    els.resultTitle.textContent = state.status === 'cancelled'
+      ? '已取消，已保存 ' + state.files.length + ' 个文件'
+      : '导出完成，共 ' + state.files.length + ' 个文件';
+    els.fileList.textContent = '';
+    state.files.forEach(function (file) {
+      var li = document.createElement('li');
+      li.textContent = file;
+      els.fileList.appendChild(li);
+    });
+    show(els.resultPanel);
+  }
+
+  function startPolling() {
+    stopPolling();
+    pollTimer = setInterval(async function () {
+      var state = await send({ type: 'GET_STATE' });
+      if (!state || state.error) return;
+      if (state.status === 'running') {
+        renderProgress(state);
+        return;
+      }
+      stopPolling();
+      if (state.status === 'idle') { loadAgents(); return; }
+      renderResult(state);
+    }, 500);
+  }
+
+  /* ---------- 事件绑定 ---------- */
+
+  els.selectAll.addEventListener('change', function () {
+    checks().forEach(function (b) { b.checked = els.selectAll.checked; });
+    syncSelectAll();
+  });
+  els.exportSelected.addEventListener('click', function () { startExport(selectedIds()); });
+  els.exportAll.addEventListener('click', function () {
+    startExport(agents.map(function (a) { return a.id; }));
+  });
+  els.cancel.addEventListener('click', function () { send({ type: 'CANCEL_EXPORT' }); });
+  els.again.addEventListener('click', loadAgents);
+  els.retry.addEventListener('click', loadAgents);
+  els.openConsole.addEventListener('click', function () { send({ type: 'OPEN_CONSOLE' }); });
+
+  /* 打开弹窗时如果后台还在跑，直接显示进度，不要打断。 */
+  send({ type: 'GET_STATE' }).then(function (state) {
+    if (state && state.status === 'running') {
+      show(els.progressPanel);
+      renderProgress(state);
+      startPolling();
+      return;
+    }
+    loadAgents();
+  });
+})();

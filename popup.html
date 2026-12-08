@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>小智聊天记录导出</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header class="head">
+    <h1>小智聊天记录导出</h1>
+    <p class="sub">xiaozhi.me · 智能体历史对话 → Markdown</p>
+  </header>
+
+  <section id="notice" class="notice" hidden>
+    <p id="noticeText"></p>
+    <div class="row">
+      <button id="openConsole" type="button">打开控制台</button>
+      <button id="retry" type="button" class="ghost">重新检测</button>
+    </div>
+  </section>
+
+  <section id="agentsPanel" hidden>
+    <div class="bar">
+      <label class="check"><input id="selectAll" type="checkbox"> 全选</label>
+      <span id="summary" class="muted"></span>
+    </div>
+    <ul id="agentList" class="list"></ul>
+    <label class="check option"><input id="includeTools" type="checkbox" checked> 包含工具调用记录</label>
+    <div class="row">
+      <button id="exportSelected" type="button">导出所选</button>
+      <button id="exportAll" type="button" class="ghost">导出全部</button>
+    </div>
+  </section>
+
+  <section id="progressPanel" hidden>
+    <p id="progressTitle" class="title"></p>
+    <p id="progressDetail" class="muted"></p>
+    <div class="meter"><div id="meterFill"></div></div>
+    <div class="row">
+      <button id="cancel" type="button" class="ghost">取消</button>
+    </div>
+  </section>
+
+  <section id="resultPanel" hidden>
+    <p id="resultTitle" class="title"></p>
+    <ul id="fileList" class="files"></ul>
+    <p class="muted">文件保存在系统「下载」目录下的 <code>小智聊天记录</code> 文件夹里。</p>
+    <div class="row">
+      <button id="again" type="button" class="ghost">返回</button>
+    </div>
+  </section>
+
+  <script src="popup.js"></script>
+</body>
+</html>
