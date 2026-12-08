@@ -242,6 +242,29 @@ test('后台用 onDeterminingFilename 兜底文件名，并只认领自己的下
   assert.ok(/pendingNames\.delete\(d\.url\)/.test(bg), '下载结束后清理登记');
 });
 
+test('关闭合并导出后，一个智能体写一个文件；默认仍然合并', () => {
+  const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  assert.ok(/var merge = options\.merge !== false;/.test(bg), '默认合并');
+  assert.ok(/if \(merge \|\| items\.length <= 1\)/.test(bg), '单选或勾了合并才走合并分支');
+  assert.ok(/XzMarkdown\.buildAgentMarkdown\(item\.agent, item\.sessions/.test(bg), '不合并时逐个智能体生成正文');
+  assert.ok(/XzMarkdown\.buildExportFileName\(\[item\.agent\], now\)/.test(bg), '不合并时文件名只带自己的名字');
+  assert.ok(/state\.fileTotal = jobs\.length;/.test(bg), '进度里要记文件总数');
+  assert.ok(/if \(cancelRequested\) throw cancelledError\(\);/.test(bg), '写文件前也允许取消');
+});
+
+test('弹窗有「合并导出」选项：默认勾选，多个智能体时才出现', () => {
+  const html = fs.readFileSync(path.join(root, 'popup.html'), 'utf8');
+  const popup = fs.readFileSync(path.join(root, 'popup.js'), 'utf8');
+
+  assert.ok(/<input id="mergeExport" type="checkbox" checked>/.test(html), '默认勾选');
+  assert.ok(/id="mergeOption"[^>]*hidden/.test(html), '默认隐藏');
+  assert.ok(/合并导出为一个文件/.test(html), '选项文字要说清结果');
+  assert.ok(/els\.mergeOption\.hidden = agents\.length < 2;/.test(popup), '两个以上智能体才显示');
+  assert.ok(/merge: els\.mergeExport\.checked/.test(popup), '勾选状态要传给后台');
+  assert.ok(/hintScope/.test(popup), '提示文字要区分「导出所选」和「导出全部」');
+  assert.ok(/每个智能体各写一个 Markdown 文件/.test(popup), '不合并时提示要写明是多个文件');
+});
+
 test('后台不使用 Service Worker 里不存在的 URL.createObjectURL', () => {
   const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
   const off = fs.readFileSync(path.join(root, 'offscreen.js'), 'utf8');

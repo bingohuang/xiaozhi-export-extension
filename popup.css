@@ -76,8 +76,17 @@ section { margin-top: 4px; }
 .list .name { flex: 1; font-weight: 600; }
 .list .meta { color: var(--muted); font-size: 12px; }
 
+[hidden] { display: none !important; }
+
 .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
-.option { margin: 2px 0 12px; color: var(--muted); }
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 2px 0 12px;
+}
+.option { margin: 0; color: var(--muted); }
 
 .row { display: flex; gap: 8px; }
 

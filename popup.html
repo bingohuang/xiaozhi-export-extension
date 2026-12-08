@@ -28,12 +28,15 @@
       <span id="summary" class="muted"></span>
     </div>
     <ul id="agentList" class="list"></ul>
-    <label class="check option"><input id="includeTools" type="checkbox" checked> 包含工具调用记录</label>
+    <div class="options">
+      <label class="check option"><input id="includeTools" type="checkbox" checked> 包含工具调用记录</label>
+      <label id="mergeOption" class="check option" hidden><input id="mergeExport" type="checkbox" checked> 合并导出为一个文件</label>
+    </div>
     <div class="row">
       <button id="exportSelected" type="button">导出所选</button>
       <button id="exportAll" type="button" class="ghost">导出全部</button>
     </div>
-    <p class="muted hint">选中的智能体合并成一个 Markdown 文件，文件名是智能体名加导出时间。</p>
+    <p id="exportHint" class="muted hint"></p>
   </section>
 
   <section id="progressPanel" hidden>

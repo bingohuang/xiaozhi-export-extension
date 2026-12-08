@@ -31,6 +31,8 @@ function newState() {
     chatIndex: 0,
     chatTotal: 0,
     messages: 0,
+    fileIndex: 0,         // 正在写第几个文件（不合并时大于 1）
+    fileTotal: 0,
     files: [],            // [{ name, status, actualName }]
     error: null,
     startedAt: null,
@@ -192,17 +194,19 @@ async function ensureToken(force) {
   return readToken();
 }
 
+function cancelledError() {
+  var cancelled = new Error('已取消导出');
+  cancelled.code = 'CANCELLED';
+  return cancelled;
+}
+
 function makeContext(token) {
   return {
     token: token,
     timeoutMs: REQUEST_TIMEOUT_MS,
     fetchImpl: fetch.bind(self),
     beforeRequest: async function () {
-      if (cancelRequested) {
-        var cancelled = new Error('已取消导出');
-        cancelled.code = 'CANCELLED';
-        throw cancelled;
-      }
+      if (cancelRequested) throw cancelledError();
       await XzApi.sleep(REQUEST_GAP_MS);
     }
   };
@@ -425,6 +429,7 @@ async function settleDownloads(maxWaitMs) {
 async function runExport(agentIds, options) {
   options = options || {};
   var includeTools = options.includeTools !== false;
+  var merge = options.merge !== false;   /* 默认合并：多个智能体写进同一个文件 */
 
   pendingNames.clear();
   state = newState();
@@ -473,20 +478,38 @@ async function runExport(agentIds, options) {
       persist();
     }
 
-    /* 无论选了几个，最后只写一个文件：单个智能体就是它自己，多个则合并。 */
+    /* 默认无论选了几个都只写一个文件：单个智能体就是它自己，多个则合并。
+       关掉「合并导出」之后，一个智能体一个文件。 */
     state.agentName = '';
     state.chatIndex = 0;
     state.chatTotal = 0;
     state.step = '写入文件';
     persist();
 
-    var markdown = XzMarkdown.buildExportMarkdown(items, {
-      includeTools: includeTools,
-      exportedAt: new Date().toISOString()
-    });
-    var filename = EXPORT_DIR + '/' + XzMarkdown.buildExportFileName(selected, new Date());
+    var exportedAt = new Date().toISOString();
+    var now = new Date();
+    var jobs;
+    if (merge || items.length <= 1) {
+      jobs = [{
+        name: EXPORT_DIR + '/' + XzMarkdown.buildExportFileName(selected, now),
+        text: XzMarkdown.buildExportMarkdown(items, { includeTools: includeTools, exportedAt: exportedAt })
+      }];
+    } else {
+      jobs = items.map(function (item) {
+        return {
+          name: EXPORT_DIR + '/' + XzMarkdown.buildExportFileName([item.agent], now),
+          text: XzMarkdown.buildAgentMarkdown(item.agent, item.sessions, { includeTools: includeTools, exportedAt: exportedAt })
+        };
+      });
+    }
 
-    await startDownload(filename, markdown);
+    state.fileTotal = jobs.length;
+    for (var k = 0; k < jobs.length; k++) {
+      if (cancelRequested) throw cancelledError();   /* 还没开始写的文件就不写了 */
+      state.fileIndex = k + 1;
+      persist();
+      await startDownload(jobs[k].name, jobs[k].text);
+    }
 
     state.step = '等待文件写入完成';
     persist();

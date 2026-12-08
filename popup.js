@@ -12,6 +12,9 @@
     selectAll: document.getElementById('selectAll'),
     summary: document.getElementById('summary'),
     includeTools: document.getElementById('includeTools'),
+    mergeOption: document.getElementById('mergeOption'),
+    mergeExport: document.getElementById('mergeExport'),
+    exportHint: document.getElementById('exportHint'),
     exportSelected: document.getElementById('exportSelected'),
     exportAll: document.getElementById('exportAll'),
     progressPanel: document.getElementById('progressPanel'),
@@ -28,6 +31,8 @@
 
   var agents = [];
   var pollTimer = null;
+  /* 提示文字跟着鼠标停在哪个按钮上走：停在「导出全部」上就按全部智能体算，否则按勾选的算。 */
+  var hintScope = 'selected';
 
   function send(msg) {
     return new Promise(function (resolve) {
@@ -82,6 +87,8 @@
       li.appendChild(label);
       els.agentList.appendChild(li);
     });
+    /* 只有 1 个智能体时没有「合不合并」这回事，选项不出现。 */
+    els.mergeOption.hidden = agents.length < 2;
     syncSelectAll();
   }
 
@@ -96,6 +103,24 @@
     els.selectAll.indeterminate = picked > 0 && picked < boxes.length;
     els.exportSelected.disabled = picked === 0;
     els.summary.textContent = '共 ' + agents.length + ' 个智能体';
+    renderHint();
+  }
+
+  function hintCount() {
+    if (hintScope === 'all') return agents.length;
+    return checks().filter(function (b) { return b.checked; }).length;
+  }
+
+  /* 提示只说当前这一下会写出几个文件：选 1 个、合并多个、还是各写各的。 */
+  function renderHint() {
+    var count = hintCount();
+    if (count <= 1) {
+      els.exportHint.textContent = '导出 1 个智能体，写成一个 Markdown 文件，文件名是智能体名加导出时间。';
+      return;
+    }
+    els.exportHint.textContent = els.mergeExport.checked
+      ? '导出 ' + count + ' 个智能体，合并成一个 Markdown 文件，文件名是智能体名加导出时间。'
+      : '导出 ' + count + ' 个智能体，每个智能体各写一个 Markdown 文件，共 ' + count + ' 个。';
   }
 
   function selectedIds() {
@@ -167,7 +192,7 @@
     send({
       type: 'START_EXPORT',
       agentIds: ids,
-      options: { includeTools: els.includeTools.checked }
+      options: { includeTools: els.includeTools.checked, merge: els.mergeExport.checked }
     }).then(function () {
       show(els.progressPanel);
       renderProgress({ status: 'running', done: 0, total: ids.length, agentName: '', chatIndex: 0, chatTotal: 0, messages: 0 });
@@ -181,12 +206,16 @@
   }
 
   function renderProgress(state) {
-    els.progressTitle.textContent = state.step === '写入文件'
-      ? '正在写入文件…'
+    var writing = state.step === '写入文件' || state.step === '等待文件写入完成';
+    els.progressTitle.textContent = writing
+      ? (state.fileTotal > 1
+        ? '正在写入第 ' + (state.fileIndex || 0) + ' / ' + state.fileTotal + ' 个文件…'
+        : '正在写入文件…')
       : (state.agentName ? '正在导出：' + state.agentName : '正在准备导出…');
     var detail = '智能体 ' + (state.done || 0) + ' / ' + (state.total || 0);
     if (state.chatTotal) detail += ' · 会话 ' + state.chatIndex + ' / ' + state.chatTotal;
     if (state.messages) detail += ' · 已取 ' + state.messages + ' 条消息';
+    if (state.fileTotal > 1) detail += ' · 文件 ' + (state.fileIndex || 0) + ' / ' + state.fileTotal;
     if (state.step) detail += ' · ' + state.step;
     var elapsed = formatElapsed(state.startedAt);
     if (elapsed) detail += ' · 已用 ' + elapsed;
@@ -262,6 +291,17 @@
   els.exportAll.addEventListener('click', function () {
     startExport(agents.map(function (a) { return a.id; }));
   });
+  els.mergeExport.addEventListener('change', renderHint);
+
+  /* 两个按钮导出的范围不一样，提示文字跟着换，免得说反。 */
+  function watchScope(button, scope) {
+    button.addEventListener('mouseenter', function () { hintScope = scope; renderHint(); });
+    button.addEventListener('focus', function () { hintScope = scope; renderHint(); });
+    button.addEventListener('mouseleave', function () { hintScope = 'selected'; renderHint(); });
+    button.addEventListener('blur', function () { hintScope = 'selected'; renderHint(); });
+  }
+  watchScope(els.exportSelected, 'selected');
+  watchScope(els.exportAll, 'all');
   els.cancel.addEventListener('click', function () { send({ type: 'CANCEL_EXPORT' }); });
   els.again.addEventListener('click', loadAgents);
   els.retry.addEventListener('click', checkLoginThenLoad);
