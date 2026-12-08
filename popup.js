@@ -111,16 +111,21 @@
     return checks().filter(function (b) { return b.checked; }).length;
   }
 
-  /* 提示只说当前这一下会写出几个文件：选 1 个、合并多个、还是各写各的。 */
+  /* 提示只说当前这一下会导出几个文件：没选、选 1 个、合并多个、还是各导各的。 */
   function renderHint() {
     var count = hintCount();
-    if (count <= 1) {
-      els.exportHint.textContent = '导出 1 个智能体，写成一个 Markdown 文件，文件名是智能体名加导出时间。';
+    var suffix = '，文件名是智能体名加导出时间。';
+    if (count <= 0) {
+      els.exportHint.textContent = '请勾选智能体，导出为 Markdown 文件' + suffix;
+      return;
+    }
+    if (count === 1) {
+      els.exportHint.textContent = '选中 1 个智能体，导出为一个 Markdown 文件' + suffix;
       return;
     }
     els.exportHint.textContent = els.mergeExport.checked
-      ? '导出 ' + count + ' 个智能体，合并成一个 Markdown 文件，文件名是智能体名加导出时间。'
-      : '导出 ' + count + ' 个智能体，每个智能体各写一个 Markdown 文件，共 ' + count + ' 个。';
+      ? '导出 ' + count + ' 个智能体，合并导出为一个 Markdown 文件' + suffix
+      : '导出 ' + count + ' 个智能体，每个智能体各导出一个 Markdown 文件，共 ' + count + ' 个。';
   }
 
   function selectedIds() {
@@ -245,7 +250,7 @@
     if (state.status === 'cancelled') {
       els.resultTitle.textContent = state.files.length
         ? '已取消，已保存 ' + saved + ' 个文件'
-        : '已取消，没有写出文件';
+        : '已取消，没有导出文件';
     } else {
       els.resultTitle.textContent = '导出完成，已保存 ' + saved + ' / ' + state.files.length + ' 个文件';
     }

@@ -262,7 +262,9 @@ test('弹窗有「合并导出」选项：默认勾选，多个智能体时才�
   assert.ok(/els\.mergeOption\.hidden = agents\.length < 2;/.test(popup), '两个以上智能体才显示');
   assert.ok(/merge: els\.mergeExport\.checked/.test(popup), '勾选状态要传给后台');
   assert.ok(/hintScope/.test(popup), '提示文字要区分「导出所选」和「导出全部」');
-  assert.ok(/每个智能体各写一个 Markdown 文件/.test(popup), '不合并时提示要写明是多个文件');
+  assert.ok(/每个智能体各导出一个 Markdown 文件/.test(popup), '不合并时提示要写明是多个文件');
+  assert.ok(/请勾选智能体，导出为 Markdown 文件/.test(popup), '没选智能体时要提示先勾选');
+  assert.ok(!/写成|各写一个/.test(popup), '提示文字统一用「导出」，不用「写」');
 });
 
 test('后台不使用 Service Worker 里不存在的 URL.createObjectURL', () => {
