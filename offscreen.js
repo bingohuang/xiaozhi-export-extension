@@ -1,3 +1,10 @@
+/*
+ * 小智聊天记录导出 · Chrome 扩展（Manifest V3）
+ * 作者：bingohuang
+ * 仓库：https://github.com/bingohuang/xiaozhi-export-extension
+ * 协议：MIT，详见仓库根目录的 LICENSE
+ */
+
 /* 离屏页面：后台 Service Worker 没有 URL.createObjectURL，这里有 DOM，可以生成 blob URL。
    离屏页面只支持 runtime API，所以只负责生成地址，下载由后台发起。 */
 (function () {

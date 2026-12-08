@@ -285,7 +285,7 @@ python3 tools/make_icons.py
 
 ## 贡献
 
-欢迎提 Issue 和 PR：
+欢迎提 [Issue](https://github.com/bingohuang/xiaozhi-export-extension/issues) 和 [PR](https://github.com/bingohuang/xiaozhi-export-extension/pulls)：
 
 - 🐛 **Bug 反馈**：请附上扩展版本号（`manifest.json` 里的 `version`）、Chrome 版本、复现步骤，
   以及弹窗里显示的报错文案。
@@ -308,8 +308,16 @@ python3 tools/make_icons.py
 
 本项目基于 [MIT 协议](./LICENSE) 开源。
 
+- **作者**：[bingohuang](https://github.com/bingohuang)
+- **仓库**：https://github.com/bingohuang/xiaozhi-export-extension
+- **协议**：[MIT](./LICENSE)
+
 简单说：你可以自由地使用、复制、修改、合并、发布、分发甚至商用本项目的代码，
 唯一的要求是在分发时保留版权声明和许可声明；作者不提供任何担保，使用风险自负。
 
 注意：MIT 协议覆盖的是**本仓库的源码**。小智（xiaozhi.me）的商标、接口与其上的数据
 归各自权利人所有，本项目与其无任何关联。
+
+---
+
+Made by [bingohuang](https://github.com/bingohuang) · [xiaozhi-export-extension](https://github.com/bingohuang/xiaozhi-export-extension) · MIT

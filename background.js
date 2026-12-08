@@ -1,3 +1,10 @@
+/*
+ * 小智聊天记录导出 · Chrome 扩展（Manifest V3）
+ * 作者：bingohuang
+ * 仓库：https://github.com/bingohuang/xiaozhi-export-extension
+ * 协议：MIT，详见仓库根目录的 LICENSE
+ */
+
 /* 后台服务：取登录凭证、编排导出、落盘。弹窗只负责界面和轮询进度。 */
 importScripts('api.js', 'markdown.js');
 

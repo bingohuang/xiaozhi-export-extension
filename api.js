@@ -1,3 +1,10 @@
+/*
+ * 小智聊天记录导出 · Chrome 扩展（Manifest V3）
+ * 作者：bingohuang
+ * 仓库：https://github.com/bingohuang/xiaozhi-export-extension
+ * 协议：MIT，详见仓库根目录的 LICENSE
+ */
+
 /* 小智控制台接口层：只依赖 fetch，不依赖 chrome API，便于在页面或 Node 里复测。 */
 (function (root) {
   'use strict';

@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# 小智聊天记录导出 · Chrome 扩展（Manifest V3）
+# 作者：bingohuang
+# 仓库：https://github.com/bingohuang/xiaozhi-export-extension
+# 协议：MIT，详见仓库根目录的 LICENSE
 """生成插件图标。只用标准库（zlib / struct），不依赖 Pillow。
 
 用法：python3 tools/make_icons.py
