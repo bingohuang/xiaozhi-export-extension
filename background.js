@@ -4,25 +4,71 @@ importScripts('api.js', 'markdown.js');
 var CONSOLE_URL = 'https://xiaozhi.me/console/agents';
 var EXPORT_DIR = '小智聊天记录';
 var REQUEST_GAP_MS = 120;
+var REQUEST_TIMEOUT_MS = 20000;
+var DOWNLOAD_START_TIMEOUT_MS = 20000;
+var DOWNLOAD_SETTLE_MS = 30000;
+var KEEPALIVE_MS = 20000;
+var DATA_URL_LIMIT = 1500000;
+var STATE_KEY = 'xzExportState';
 
 var tokenCache = { token: null, tabId: null };
 var cancelRequested = false;
+var trackedDownloads = [];
+var keepAliveTimer = null;
 var state = newState();
 
 function newState() {
   return {
     status: 'idle',       // idle | running | done | cancelled | error
+    step: '',
     total: 0,
     done: 0,
     agentName: '',
     chatIndex: 0,
     chatTotal: 0,
     messages: 0,
-    files: [],
+    files: [],            // [{ name, status, actualName }]
     error: null,
     startedAt: null,
     finishedAt: null
   };
+}
+
+/* ---------- 状态留存与保活 ---------- */
+
+/* 后台是 Service Worker，闲置约 30 秒会被浏览器回收，内存里的进度会丢。
+   所以进度写一份到会话存储，重启后能看出「上次导出被中断」，而不是假装空闲。 */
+var stateReady = (async function () {
+  try {
+    var stored = await chrome.storage.session.get(STATE_KEY);
+    var saved = stored && stored[STATE_KEY];
+    if (saved && saved.status === 'running') {
+      state = saved;
+      state.status = 'error';
+      state.error = '导出被浏览器中断了，请重新点一次导出';
+      state.finishedAt = Date.now();
+    }
+  } catch (err) { /* 读不到就按空闲处理 */ }
+})();
+
+function persist() {
+  try {
+    var payload = {};
+    payload[STATE_KEY] = state;
+    chrome.storage.session.set(payload).catch(function () {});
+  } catch (err) { /* 存不上不影响导出 */ }
+}
+
+/* 导出期间定期调一个扩展 API，让后台不被回收。 */
+function startKeepAlive() {
+  stopKeepAlive();
+  keepAliveTimer = setInterval(function () {
+    try { chrome.runtime.getPlatformInfo().catch(function () {}); } catch (err) { /* 忽略 */ }
+  }, KEEPALIVE_MS);
+}
+
+function stopKeepAlive() {
+  if (keepAliveTimer) { clearInterval(keepAliveTimer); keepAliveTimer = null; }
 }
 
 function byCreatedAtAsc(a, b) {
@@ -30,6 +76,8 @@ function byCreatedAtAsc(a, b) {
   var tb = new Date(b && b.created_at ? b.created_at : 0).getTime();
   return ta - tb;
 }
+
+/* ---------- 登录凭证 ---------- */
 
 /* 优先用已打开的控制台页面；任何 xiaozhi.me 页面都带同一份登录凭证。 */
 async function findConsoleTab() {
@@ -80,6 +128,7 @@ async function ensureToken(force) {
 function makeContext(token) {
   return {
     token: token,
+    timeoutMs: REQUEST_TIMEOUT_MS,
     fetchImpl: fetch.bind(self),
     beforeRequest: async function () {
       if (cancelRequested) {
@@ -123,53 +172,136 @@ async function handleGetAgents() {
   };
 }
 
-/* ---------- 下载：blob URL 优先，失败再退回 data URL ---------- */
+/* ---------- 下载 ---------- */
 
-var pendingDownloads = {};
+/* MV3 的后台是 Service Worker，没有 URL.createObjectURL（Chromium issue 1224027）。
+   离屏页面有 DOM，可以在里面生成 blob URL；但离屏页面只支持 runtime API，
+   所以下载仍由后台发起。离屏页面不可用时退回 data URL，并核对实际落盘的文件名。 */
 
-chrome.downloads.onChanged.addListener(function (delta) {
-  var pending = pendingDownloads[delta.id];
-  if (!pending || !delta.state) return;
-  if (delta.state.current === 'complete') pending.resolve();
-  else if (delta.state.current === 'interrupted') pending.reject(new Error('文件写入被中断'));
-});
+var offscreenReady = false;
 
-function waitForDownload(downloadId, timeoutMs) {
+function withTimeout(promise, ms, message) {
   return new Promise(function (resolve, reject) {
-    var timer = setTimeout(function () {
-      delete pendingDownloads[downloadId];
-      resolve();
-    }, timeoutMs);
-    pendingDownloads[downloadId] = {
-      resolve: function () { clearTimeout(timer); delete pendingDownloads[downloadId]; resolve(); },
-      reject: function (err) { clearTimeout(timer); delete pendingDownloads[downloadId]; reject(err); }
-    };
+    var timer = setTimeout(function () { reject(new Error(message)); }, ms);
+    promise.then(
+      function (value) { clearTimeout(timer); resolve(value); },
+      function (err) { clearTimeout(timer); reject(err); }
+    );
   });
 }
 
-async function downloadFile(filename, text) {
-  var blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-  var url = URL.createObjectURL(blob);
-  try {
-    var downloadId = await chrome.downloads.download({
-      url: url,
-      filename: filename,
-      saveAs: false,
-      conflictAction: 'uniquify'
+function sendToOffscreen(msg) {
+  return new Promise(function (resolve, reject) {
+    chrome.runtime.sendMessage(Object.assign({ target: 'offscreen' }, msg), function (res) {
+      if (chrome.runtime.lastError) { reject(new Error(chrome.runtime.lastError.message)); return; }
+      resolve(res);
     });
-    await waitForDownload(downloadId, 30000);
-    return;
-  } catch (err) {
-    var dataUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(text);
-    await chrome.downloads.download({
-      url: dataUrl,
-      filename: filename,
-      saveAs: false,
-      conflictAction: 'uniquify'
+  });
+}
+
+async function hasOffscreenDocument() {
+  if (!chrome.runtime.getContexts) return false;
+  var contexts = await chrome.runtime.getContexts({
+    contextTypes: ['OFFSCREEN_DOCUMENT'],
+    documentUrls: [chrome.runtime.getURL('offscreen.html')]
+  });
+  return contexts.length > 0;
+}
+
+async function ensureOffscreen() {
+  if (offscreenReady) return;
+  if (!(await hasOffscreenDocument())) {
+    await chrome.offscreen.createDocument({
+      url: 'offscreen.html',
+      reasons: ['BLOBS'],
+      justification: '把导出的 Markdown 文本生成可下载的文件地址'
     });
-  } finally {
-    setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
   }
+  for (var i = 0; i < 20; i++) {
+    try {
+      var res = await sendToOffscreen({ type: 'PING' });
+      if (res && res.ok) { offscreenReady = true; return; }
+    } catch (err) { /* 页面脚本可能还没注册好监听，稍后再试 */ }
+    await XzApi.sleep(150);
+  }
+  throw new Error('离屏页面没有就绪');
+}
+
+/* 还没写完的文件依赖离屏页面里的 blob 地址，关掉页面会让文件被截断，所以先留着不关。 */
+async function closeOffscreenIfIdle() {
+  var busy = trackedDownloads.some(function (d) { return d.status === 'downloading'; });
+  if (busy) return;
+  await closeOffscreen();
+}
+
+async function closeOffscreen() {
+  if (!offscreenReady) return;
+  offscreenReady = false;
+  try { await sendToOffscreen({ type: 'CLEAR' }); } catch (err) { /* 页面可能已经关了 */ }
+  try { await chrome.offscreen.closeDocument(); } catch (err) { /* 同上 */ }
+}
+
+async function startDownload(filename, text) {
+  var entry;
+  try {
+    await ensureOffscreen();
+    var made = await withTimeout(
+      sendToOffscreen({ type: 'MAKE_BLOB_URL', text: text }),
+      DOWNLOAD_START_TIMEOUT_MS,
+      '生成文件地址超时'
+    );
+    if (!made || !made.ok || !made.url) {
+      throw new Error((made && made.message) || '离屏页面没有返回文件地址');
+    }
+    var blobId = await withTimeout(
+      chrome.downloads.download({ url: made.url, filename: filename, saveAs: false, conflictAction: 'uniquify' }),
+      DOWNLOAD_START_TIMEOUT_MS,
+      '下载启动超时'
+    );
+    entry = { id: blobId, name: filename, via: 'blob', status: 'downloading', actualName: null };
+  } catch (err) {
+    if (text.length > DATA_URL_LIMIT) {
+      throw new Error('文件过大，备用方式写不出来：' + (err && err.message ? err.message : String(err)));
+    }
+    var dataUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(text);
+    var fallbackId = await withTimeout(
+      chrome.downloads.download({ url: dataUrl, filename: filename, saveAs: false, conflictAction: 'uniquify' }),
+      DOWNLOAD_START_TIMEOUT_MS,
+      '下载启动超时（备用方式）'
+    );
+    entry = { id: fallbackId, name: filename, via: 'data-url', status: 'downloading', actualName: null };
+  }
+
+  trackedDownloads.push(entry);
+  state.files.push({ name: entry.name, status: 'downloading', actualName: null });
+  return entry;
+}
+
+/* 用轮询查询下载结果，不依赖 onChanged 事件：
+   小文件可能在登记之前就已经完成，事件会漏；轮询不会，也不会让后台空等。 */
+async function settleDownloads(maxWaitMs) {
+  var deadline = Date.now() + maxWaitMs;
+  while (Date.now() < deadline) {
+    var pending = trackedDownloads.filter(function (d) { return d.status === 'downloading'; });
+    if (!pending.length) break;
+    await Promise.all(pending.map(async function (d) {
+      try {
+        var items = await chrome.downloads.search({ id: d.id });
+        var item = items && items[0];
+        if (!item) return;
+        if (item.state === 'complete' || item.state === 'interrupted') d.status = item.state;
+        if (item.filename) d.actualName = item.filename;
+      } catch (err) { /* 查不到就下一轮再试 */ }
+    }));
+    if (!trackedDownloads.some(function (d) { return d.status === 'downloading'; })) break;
+    await XzApi.sleep(300);
+  }
+  trackedDownloads.forEach(function (d) {
+    state.files.forEach(function (f) {
+      if (f.name === d.name) { f.status = d.status; f.actualName = d.actualName; }
+    });
+  });
+  persist();
 }
 
 /* ---------- 导出编排 ---------- */
@@ -182,8 +314,12 @@ async function runExport(agentIds, options) {
   state.status = 'running';
   state.startedAt = Date.now();
   cancelRequested = false;
+  trackedDownloads = [];
+  persist();
+  startKeepAlive();
 
   try {
+    state.step = '读取智能体';
     var token = await ensureToken(true);
     var ctx = makeContext(token);
     var agents = await XzApi.listAgents(ctx);
@@ -195,6 +331,8 @@ async function runExport(agentIds, options) {
     for (var i = 0; i < selected.length; i++) {
       var agent = selected[i];
       state.agentName = agent.agent_name || String(agent.id);
+      state.step = '读取会话';
+      persist();
 
       var chats = await XzApi.listChats(agent.id, ctx);
       chats.sort(byCreatedAtAsc);
@@ -204,12 +342,16 @@ async function runExport(agentIds, options) {
       var sessions = [];
       for (var j = 0; j < chats.length; j++) {
         state.chatIndex = j + 1;
+        state.step = '读取消息';
+        persist();
         var messages = await XzApi.listMessages(chats[j].id, ctx, { includeTools: includeTools });
         messages.sort(byCreatedAtAsc);
         state.messages += messages.length;
         sessions.push({ chat: chats[j], messages: messages });
       }
 
+      state.step = '写入文件';
+      persist();
       var markdown = XzMarkdown.buildAgentMarkdown(agent, sessions, {
         includeTools: includeTools,
         exportedAt: new Date().toISOString()
@@ -217,23 +359,36 @@ async function runExport(agentIds, options) {
       var filename = EXPORT_DIR + '/' + XzMarkdown.safeFileName(agent.agent_name) + '-' +
         XzMarkdown.formatFileStamp(new Date()) + '.md';
 
-      await downloadFile(filename, markdown);
-      state.files.push(filename);
+      await startDownload(filename, markdown);
       state.done = i + 1;
+      persist();
     }
 
+    state.step = '等待文件写入完成';
+    persist();
+    await settleDownloads(DOWNLOAD_SETTLE_MS);
+    await closeOffscreenIfIdle();
+
     state.status = 'done';
+    state.step = '';
     state.finishedAt = Date.now();
+    persist();
   } catch (err) {
     state.status = (err && err.code === 'CANCELLED') ? 'cancelled' : 'error';
     state.error = err && err.message ? err.message : String(err);
+    state.step = '';
     state.finishedAt = Date.now();
+    persist();
+    try { await settleDownloads(3000); } catch (e) { /* 保留原始错误 */ }
+  } finally {
+    stopKeepAlive();
   }
 }
 
 /* ---------- 消息入口 ---------- */
 
 async function handleMessage(msg) {
+  await stateReady;
   switch (msg && msg.type) {
     case 'GET_STATE':
       return state;
@@ -255,6 +410,7 @@ async function handleMessage(msg) {
 }
 
 chrome.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+  if (msg && msg.target === 'offscreen') return false;
   handleMessage(msg).then(
     function (result) { sendResponse(result); },
     function (err) { sendResponse({ error: (err && err.code) || 'ERROR', message: (err && err.message) || String(err) }); }

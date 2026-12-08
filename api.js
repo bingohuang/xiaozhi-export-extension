@@ -23,32 +23,48 @@
       .join('&');
   }
 
-  /* 单次 GET：带鉴权头，401 直接判定登录失效，5xx 和网络错误重试。 */
+  /* 单次 GET：带鉴权头和超时。
+     401/403 直接判定登录失效；超时、网络错误、5xx 会重试，重试用尽才报错。
+     没有超时的话，一个挂住的连接会让整个导出永远停在原地。 */
   async function apiGet(path, ctx) {
     ctx = ctx || {};
     var token = ctx.token;
     var fetchImpl = ctx.fetchImpl || fetch;
     var retries = ctx.retries === undefined ? 2 : ctx.retries;
-    var lastError = null;
+    var timeoutMs = ctx.timeoutMs === undefined ? 20000 : ctx.timeoutMs;
 
     for (var attempt = 0; attempt <= retries; attempt++) {
       if (ctx.beforeRequest) await ctx.beforeRequest();
 
-      var res;
+      var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+      var timedOut = false;
+      var timer = controller ? setTimeout(function () {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs) : null;
+
+      var res = null;
+      var body = null;
+      var failure = null;
       try {
         res = await fetchImpl(BASE + path, {
           method: 'GET',
           headers: token ? { Authorization: 'Bearer ' + token } : {},
-          credentials: 'omit'
+          credentials: 'omit',
+          signal: controller ? controller.signal : undefined
         });
+        try { body = await res.json(); } catch (err) { body = null; }
       } catch (err) {
-        lastError = ApiError('网络请求失败：' + (err && err.message ? err.message : String(err)), 0);
-        if (attempt < retries) { await sleep(400 * (attempt + 1)); continue; }
-        throw lastError;
+        failure = '网络请求失败：' + (err && err.message ? err.message : String(err));
+      } finally {
+        if (timer) clearTimeout(timer);
       }
 
-      var body = null;
-      try { body = await res.json(); } catch (err) { body = null; }
+      if (timedOut) failure = '接口请求超时';
+      if (failure) {
+        if (attempt < retries) { await sleep(400 * (attempt + 1)); continue; }
+        throw ApiError(failure, 0);
+      }
 
       if (res.status === 401 || res.status === 403) {
         throw ApiError('登录状态已失效，请重新登录小智控制台', res.status);
@@ -62,7 +78,7 @@
       }
       return body;
     }
-    throw lastError || ApiError('接口请求失败', 0);
+    throw ApiError('接口请求失败', 0);
   }
 
   function pickList(data) {

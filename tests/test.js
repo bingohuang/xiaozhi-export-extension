@@ -8,7 +8,7 @@ const vm = require('vm');
 const assert = require('assert');
 
 const root = path.join(__dirname, '..');
-const sandbox = { setTimeout, clearTimeout, console };
+const sandbox = { setTimeout, clearTimeout, console, AbortController };
 sandbox.self = sandbox;
 vm.createContext(sandbox);
 for (const file of ['api.js', 'markdown.js']) {
@@ -90,6 +90,17 @@ test('登录失效直接报错，不重试', async () => {
   assert.equal(fetchImpl.calls.length, 1);
 });
 
+test('挂住的请求会被超时中止并重试', async () => {
+  const fetchImpl = fakeFetch((url, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(new Error('aborted')));
+  }));
+  await assert.rejects(
+    () => XzApi.apiGet('/api/agents', { token: 'T', fetchImpl, retries: 1, timeoutMs: 30 }),
+    (err) => /超时/.test(err.message)
+  );
+  assert.equal(fetchImpl.calls.length, 2);
+});
+
 test('5xx 会重试后成功', async () => {
   const fetchImpl = fakeFetch((url, init, n) => {
     if (n === 1) return { status: 503, body: { success: false, message: 'busy' } };
@@ -152,6 +163,17 @@ test('文件名清洗掉路径分隔符等字符', () => {
   assert.equal(XzMarkdown.safeFileName('a/b:c*d?e"f<g>h|i'), 'a_b_c_d_e_f_g_h_i');
   assert.equal(XzMarkdown.safeFileName('  '), '未命名');
   assert.equal(XzMarkdown.safeFileName(null), '未命名');
+});
+
+test('后台不使用 Service Worker 里不存在的 URL.createObjectURL', () => {
+  const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  const off = fs.readFileSync(path.join(root, 'offscreen.js'), 'utf8');
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, 'manifest.json'), 'utf8'));
+  assert.ok(!bg.includes('URL.createObjectURL('), 'background.js 不应调用 URL.createObjectURL');
+  assert.ok(off.includes('URL.createObjectURL'), 'offscreen.js 负责生成 blob URL');
+  assert.ok(manifest.permissions.includes('offscreen'));
+  assert.ok(manifest.permissions.includes('downloads'));
+  assert.ok(manifest.permissions.includes('storage'));
 });
 
 (async () => {

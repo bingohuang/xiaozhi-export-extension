@@ -133,6 +133,11 @@
     });
   }
 
+  function formatElapsed(startedAt) {
+    if (!startedAt) return '';
+    return Math.max(0, Math.round((Date.now() - startedAt) / 1000)) + ' 秒';
+  }
+
   function renderProgress(state) {
     els.progressTitle.textContent = state.agentName
       ? '正在导出：' + state.agentName
@@ -140,6 +145,9 @@
     var detail = '智能体 ' + (state.done || 0) + ' / ' + (state.total || 0);
     if (state.chatTotal) detail += ' · 会话 ' + state.chatIndex + ' / ' + state.chatTotal;
     if (state.messages) detail += ' · 已取 ' + state.messages + ' 条消息';
+    if (state.step) detail += ' · ' + state.step;
+    var elapsed = formatElapsed(state.startedAt);
+    if (elapsed) detail += ' · 已用 ' + elapsed;
     els.progressDetail.textContent = detail;
 
     var pct = 0;
@@ -150,19 +158,28 @@
     els.meterFill.style.width = Math.max(0, Math.min(100, pct)) + '%';
   }
 
+  function statusLabel(status) {
+    if (status === 'complete') return '已保存';
+    if (status === 'interrupted') return '写入中断';
+    return '仍在写入';
+  }
+
   function renderResult(state) {
     if (state.status === 'error') {
       els.noticeText.textContent = '导出失败：' + (state.error || '未知错误');
       show(els.notice);
       return;
     }
+    var saved = state.files.filter(function (f) { return f.status === 'complete'; }).length;
     els.resultTitle.textContent = state.status === 'cancelled'
-      ? '已取消，已保存 ' + state.files.length + ' 个文件'
-      : '导出完成，共 ' + state.files.length + ' 个文件';
+      ? '已取消，已保存 ' + saved + ' 个文件'
+      : '导出完成，已保存 ' + saved + ' / ' + state.files.length + ' 个文件';
     els.fileList.textContent = '';
     state.files.forEach(function (file) {
       var li = document.createElement('li');
-      li.textContent = file;
+      var text = file.name + ' · ' + statusLabel(file.status);
+      if (file.actualName) text += '（实际文件名：' + file.actualName + '）';
+      li.textContent = text;
       els.fileList.appendChild(li);
     });
     show(els.resultPanel);
