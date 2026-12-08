@@ -165,6 +165,83 @@ test('文件名清洗掉路径分隔符等字符', () => {
   assert.equal(XzMarkdown.safeFileName(null), '未命名');
 });
 
+test('文件名按 Chrome 的规则清洗：零宽字符、波浪号、首尾点、保留设备名', () => {
+  assert.equal(XzMarkdown.safeFileName('a~b'), 'a_b');
+  assert.equal(XzMarkdown.safeFileName('小\u200d智'), '小 智');
+  assert.equal(XzMarkdown.safeFileName('小\u00a0智'), '小 智');
+  assert.equal(XzMarkdown.safeFileName('小智\u0007'), '小智');
+  assert.equal(XzMarkdown.safeFileName('小智...'), '小智');
+  assert.equal(XzMarkdown.safeFileName('con'), '_con');
+  assert.equal(XzMarkdown.safeFileName('LPT1.md'), '_LPT1.md');
+  assert.equal(XzMarkdown.safeFileName('\u2028'), '未命名');
+});
+
+test('按字节截断不会切断 emoji 代理对', () => {
+  const cut = XzMarkdown.truncateBytes('a😀b', 5);
+  assert.equal(cut, 'a😀');
+  assert.ok(!/[\ud800-\udbff]$/.test(cut));
+  assert.equal(XzMarkdown.truncateBytes('智能体', 4), '智');
+});
+
+test('导出文件名：单个智能体是「名字-日期时间」', () => {
+  const name = XzMarkdown.buildExportFileName([{ agent_name: '大肥鱼' }], new Date(2026, 11, 8, 21, 16));
+  assert.equal(name, '大肥鱼-20261208-2116.md');
+});
+
+test('导出文件名：多个智能体用横杠拼起来再接日期时间', () => {
+  const name = XzMarkdown.buildExportFileName(
+    [{ agent_name: '大肥鱼' }, { agent_name: '小智' }, { agent_name: 'a/b' }],
+    new Date(2026, 11, 8, 21, 16)
+  );
+  assert.equal(name, '大肥鱼-小智-a_b-20261208-2116.md');
+});
+
+test('导出文件名：名字太多时截断并写明剩余个数', () => {
+  const agents = [];
+  for (let i = 0; i < 30; i++) agents.push({ agent_name: '智能体' + i });
+  const name = XzMarkdown.buildExportFileName(agents, new Date(2026, 11, 8, 21, 16));
+  assert.ok(name.endsWith('-20261208-2116.md'), '结尾要接导出时间：' + name);
+  const names = name.replace(/-20261208-2116\.md$/, '');
+  const kept = names.replace(/-等\d+个智能体$/, '');
+  const keptBytes = Buffer.byteLength(kept, 'utf8');
+  assert.ok(keptBytes <= 150, '保留的名字不该超过字节上限：' + keptBytes);
+  assert.ok(/等\d+个智能体$/.test(names), '截断后要写明剩余个数：' + names);
+  assert.ok(names.startsWith('智能体0-智能体1'), '保留靠前的名字：' + names);
+  assert.ok(Buffer.byteLength(name, 'utf8') < 255, '整段文件名要在系统限制内');
+});
+
+test('合并导出：一个文件里包含全部智能体，标题层级降一级', () => {
+  const md = XzMarkdown.buildExportMarkdown([
+    { agent: sampleAgent, sessions: sampleSessions },
+    { agent: { id: 2, agent_name: '小智' }, sessions: [{ chat: { id: 5, created_at: '2026-12-04T01:00:00.000Z' }, messages: [{ role: 'user', content: '你好', created_at: '2026-12-04T01:00:00.000Z' }] }] }
+  ], { includeTools: true, exportedAt: '2026-12-08T12:00:00.000Z' });
+  assert.ok(md.startsWith('# 小智聊天记录 · 2 个智能体'));
+  assert.ok(md.includes('- 智能体数：2'));
+  assert.ok(md.includes('- 会话数：2'));
+  assert.ok(md.includes('- 消息数：4'));
+  assert.ok(md.includes('## 大肥鱼 · 聊天记录'));
+  assert.ok(md.includes('## 小智 · 聊天记录'));
+  assert.ok(md.includes('### 会话 1：用户询问杭州今日天气情况'));
+  assert.ok(md.includes('你好'));
+  assert.ok(!/^# 大肥鱼/m.test(md), '合并文件里智能体不再用一级标题');
+});
+
+test('只选一个智能体时仍是原来的单文件结构', () => {
+  const md = XzMarkdown.buildExportMarkdown([{ agent: sampleAgent, sessions: sampleSessions }], { includeTools: true });
+  assert.ok(md.startsWith('# 大肥鱼 · 聊天记录'));
+  assert.ok(md.includes('## 会话 1：用户询问杭州今日天气情况'));
+  assert.ok(!md.includes('个智能体\n'));
+});
+
+test('后台用 onDeterminingFilename 兜底文件名，并只认领自己的下载', () => {
+  const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
+  assert.ok(bg.includes('chrome.downloads.onDeterminingFilename.addListener'), '要注册定名监听');
+  assert.ok(/pendingNames\.set\(made\.url, filename\)/.test(bg), '发起下载前先登记期望的文件名');
+  assert.ok(/pendingNames\.set\(dataUrl, filename\)/.test(bg), '备用方式也要登记');
+  assert.ok(/if \(!want\) return;/.test(bg), '不是自己的下载不干预');
+  assert.ok(/pendingNames\.delete\(d\.url\)/.test(bg), '下载结束后清理登记');
+});
+
 test('后台不使用 Service Worker 里不存在的 URL.createObjectURL', () => {
   const bg = fs.readFileSync(path.join(root, 'background.js'), 'utf8');
   const off = fs.readFileSync(path.join(root, 'offscreen.js'), 'utf8');

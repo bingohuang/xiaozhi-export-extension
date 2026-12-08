@@ -180,6 +180,20 @@ async function handleGetAgents() {
 
 var offscreenReady = false;
 
+/* ---------- 文件名兜底 ---------- */
+
+/* Chrome 对离屏页面生成的 blob 下载有时不采用 download() 里传的 filename，文件会落成 <UUID>.md。
+   onDeterminingFilename 是下载真正定名前的最后一道关口：这里按下载地址认领自己发起的下载，
+   把文件名定死。别人的下载一律不碰。 */
+var pendingNames = new Map();
+
+chrome.downloads.onDeterminingFilename.addListener(function (item, suggest) {
+  if (!item) return;
+  var want = pendingNames.get(item.url) || (item.finalUrl ? pendingNames.get(item.finalUrl) : null);
+  if (!want) return;
+  suggest({ filename: want, conflictAction: 'uniquify' });
+});
+
 function withTimeout(promise, ms, message) {
   return new Promise(function (resolve, reject) {
     var timer = setTimeout(function () { reject(new Error(message)); }, ms);
@@ -241,8 +255,21 @@ async function closeOffscreen() {
   try { await chrome.offscreen.closeDocument(); } catch (err) { /* 同上 */ }
 }
 
+function baseName(path) {
+  return String(path == null ? '' : path).split(/[\\/]/).pop();
+}
+
+/* Chrome 允许同名文件自动加 (1)，那仍算用上了指定的名字；其余情况都算被改写。 */
+function isRenamed(requested, actual) {
+  if (!actual) return false;
+  var want = baseName(requested).replace(/\.md$/i, '');
+  var got = baseName(actual).replace(/\.md$/i, '');
+  return got.indexOf(want) !== 0;
+}
+
 async function startDownload(filename, text) {
   var entry;
+  var firstError = null;
   try {
     await ensureOffscreen();
     var made = await withTimeout(
@@ -253,27 +280,44 @@ async function startDownload(filename, text) {
     if (!made || !made.ok || !made.url) {
       throw new Error((made && made.message) || '离屏页面没有返回文件地址');
     }
+    pendingNames.set(made.url, filename);
     var blobId = await withTimeout(
       chrome.downloads.download({ url: made.url, filename: filename, saveAs: false, conflictAction: 'uniquify' }),
       DOWNLOAD_START_TIMEOUT_MS,
       '下载启动超时'
     );
-    entry = { id: blobId, name: filename, via: 'blob', status: 'downloading', actualName: null };
+    entry = { id: blobId, url: made.url, name: filename, via: 'blob', status: 'downloading', actualName: null, note: '' };
   } catch (err) {
+    firstError = err && err.message ? err.message : String(err);
     if (text.length > DATA_URL_LIMIT) {
-      throw new Error('文件过大，备用方式写不出来：' + (err && err.message ? err.message : String(err)));
+      throw new Error('文件过大，备用方式写不出来：' + firstError);
     }
     var dataUrl = 'data:text/markdown;charset=utf-8,' + encodeURIComponent(text);
-    var fallbackId = await withTimeout(
-      chrome.downloads.download({ url: dataUrl, filename: filename, saveAs: false, conflictAction: 'uniquify' }),
-      DOWNLOAD_START_TIMEOUT_MS,
-      '下载启动超时（备用方式）'
-    );
-    entry = { id: fallbackId, name: filename, via: 'data-url', status: 'downloading', actualName: null };
+    pendingNames.set(dataUrl, filename);
+    var fallbackId;
+    try {
+      fallbackId = await withTimeout(
+        chrome.downloads.download({ url: dataUrl, filename: filename, saveAs: false, conflictAction: 'uniquify' }),
+        DOWNLOAD_START_TIMEOUT_MS,
+        '下载启动超时（备用方式）'
+      );
+    } catch (err2) {
+      throw new Error('下载启动失败：' + (err2 && err2.message ? err2.message : String(err2)) +
+        '（首选方式失败原因：' + firstError + '）');
+    }
+    entry = {
+      id: fallbackId,
+      url: dataUrl,
+      name: filename,
+      via: 'data-url',
+      status: 'downloading',
+      actualName: null,
+      note: '首选方式失败，改用备用方式：' + firstError
+    };
   }
 
   trackedDownloads.push(entry);
-  state.files.push({ name: entry.name, status: 'downloading', actualName: null });
+  state.files.push({ name: entry.name, status: 'downloading', actualName: null, note: entry.note, renamed: false });
   return entry;
 }
 
@@ -297,8 +341,13 @@ async function settleDownloads(maxWaitMs) {
     await XzApi.sleep(300);
   }
   trackedDownloads.forEach(function (d) {
+    if (d.url) pendingNames.delete(d.url);
     state.files.forEach(function (f) {
-      if (f.name === d.name) { f.status = d.status; f.actualName = d.actualName; }
+      if (f.name === d.name) {
+        f.status = d.status;
+        f.actualName = d.actualName;
+        f.renamed = isRenamed(d.name, d.actualName);
+      }
     });
   });
   persist();
@@ -310,6 +359,7 @@ async function runExport(agentIds, options) {
   options = options || {};
   var includeTools = options.includeTools !== false;
 
+  pendingNames.clear();
   state = newState();
   state.status = 'running';
   state.startedAt = Date.now();
@@ -327,6 +377,7 @@ async function runExport(agentIds, options) {
     if (!selected.length) throw new Error('没有可导出的智能体');
 
     state.total = selected.length;
+    var items = [];
 
     for (var i = 0; i < selected.length; i++) {
       var agent = selected[i];
@@ -350,19 +401,25 @@ async function runExport(agentIds, options) {
         sessions.push({ chat: chats[j], messages: messages });
       }
 
-      state.step = '写入文件';
-      persist();
-      var markdown = XzMarkdown.buildAgentMarkdown(agent, sessions, {
-        includeTools: includeTools,
-        exportedAt: new Date().toISOString()
-      });
-      var filename = EXPORT_DIR + '/' + XzMarkdown.safeFileName(agent.agent_name) + '-' +
-        XzMarkdown.formatFileStamp(new Date()) + '.md';
-
-      await startDownload(filename, markdown);
+      items.push({ agent: agent, sessions: sessions });
       state.done = i + 1;
       persist();
     }
+
+    /* 无论选了几个，最后只写一个文件：单个智能体就是它自己，多个则合并。 */
+    state.agentName = '';
+    state.chatIndex = 0;
+    state.chatTotal = 0;
+    state.step = '写入文件';
+    persist();
+
+    var markdown = XzMarkdown.buildExportMarkdown(items, {
+      includeTools: includeTools,
+      exportedAt: new Date().toISOString()
+    });
+    var filename = EXPORT_DIR + '/' + XzMarkdown.buildExportFileName(selected, new Date());
+
+    await startDownload(filename, markdown);
 
     state.step = '等待文件写入完成';
     persist();

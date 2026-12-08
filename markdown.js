@@ -36,13 +36,58 @@
     return r ? (m + ' 分 ' + r + ' 秒') : (m + ' 分');
   }
 
+  /* Chrome 的 downloads API 对文件名的要求比操作系统严格得多：控制字符、格式字符
+     （零宽连接符、软连字符、BOM 等）、非字符、波浪号、首尾的点或空格、Windows 保留设备名，
+     任何一个出现都会让整次下载以「Invalid filename」失败。这里按最严的规则清洗，
+     保证拼出来的每个路径分段 Chrome 都能接受。 */
+  var RESERVED_DEVICE = /^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\.|$)/i;
+
   function safeFileName(name) {
     var s = String(name == null ? '' : name)
-      .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+      .replace(/[\\/:*?"<>|~]/g, '_')
+      .replace(/[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}]/gu, ' ')
+      .replace(/\p{Zs}/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim()
-      .replace(/^\.+|\.+$/g, '');
-    return s || '未命名';
+      .replace(/^\.+|\.+$/g, '')
+      .trim();
+    if (!s) return '未命名';
+    if (RESERVED_DEVICE.test(s)) s = '_' + s;
+    return s;
+  }
+
+  /* UTF-8 字节数，以及按字节截断（不切断代理对），避免文件名超长被系统拒绝。 */
+  function charBytes(s, i) {
+    var code = s.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) return 4;
+    if (code > 0x7ff) return 3;
+    if (code > 0x7f) return 2;
+    return 1;
+  }
+
+  function byteLength(text) {
+    var s = String(text == null ? '' : text);
+    var bytes = 0;
+    for (var i = 0; i < s.length; i++) {
+      var size = charBytes(s, i);
+      bytes += size;
+      if (size === 4) i++;
+    }
+    return bytes;
+  }
+
+  function truncateBytes(text, maxBytes) {
+    var s = String(text == null ? '' : text);
+    var bytes = 0;
+    var out = '';
+    for (var i = 0; i < s.length; i++) {
+      var size = charBytes(s, i);
+      if (bytes + size > maxBytes) break;
+      bytes += size;
+      out += s.charAt(i);
+      if (size === 4) { out += s.charAt(i + 1); i++; }
+    }
+    return out;
   }
 
   function tryParseJson(text) {
@@ -131,7 +176,11 @@
     return (title && String(title).trim()) ? String(title).trim() : '未命名会话';
   }
 
-  function renderSession(session, index, opts) {
+  function heading(level, text) {
+    return new Array(Math.max(1, level) + 1).join('#') + ' ' + text;
+  }
+
+  function renderSession(session, index, opts, level) {
     var chat = (session && session.chat) || {};
     var messages = (session && Array.isArray(session.messages)) ? session.messages : [];
 
@@ -142,7 +191,7 @@
     if (duration) meta.push('时长：' + duration);
 
     var lines = [];
-    lines.push('## 会话 ' + index + '：' + sessionTitle(chat));
+    lines.push(heading(level || 2, '会话 ' + index + '：' + sessionTitle(chat)));
     lines.push('');
     lines.push('> ' + meta.join(' ｜ '));
     lines.push('');
@@ -158,17 +207,19 @@
     return lines.join('\n');
   }
 
-  function buildAgentMarkdown(agent, sessions, opts) {
+  /* 一个智能体一节。level 决定标题层级：单独导出时用 1，合并导出时用 2。 */
+  function renderAgentSection(agent, sessions, opts, level) {
     opts = opts || {};
     agent = agent || {};
     sessions = Array.isArray(sessions) ? sessions : [];
+    level = level || 1;
 
     var totalMessages = sessions.reduce(function (sum, s) {
       return sum + (s && Array.isArray(s.messages) ? s.messages.length : 0);
     }, 0);
 
     var lines = [];
-    lines.push('# ' + (agent.agent_name || '未命名智能体') + ' · 聊天记录');
+    lines.push(heading(level, (agent.agent_name || '未命名智能体') + ' · 聊天记录'));
     lines.push('');
     lines.push('- 导出时间：' + formatDateTime(opts.exportedAt || new Date().toISOString(), false));
     if (agent.id != null) lines.push('- 智能体 ID：' + agent.id);
@@ -186,14 +237,86 @@
     }
 
     sessions.forEach(function (session, i) {
-      lines.push(renderSession(session, i + 1, opts));
+      lines.push(renderSession(session, i + 1, opts, level + 1));
       if (i < sessions.length - 1) {
         lines.push('---');
         lines.push('');
       }
     });
 
+    return lines.join('\n');
+  }
+
+  function buildAgentMarkdown(agent, sessions, opts) {
+    return renderAgentSection(agent, sessions, opts, 1).replace(/\s+$/, '') + '\n';
+  }
+
+  /* 导出入口：只选了一个智能体就是单文件；选了多个就合并成一个文件，
+     顶部一份总览，每个智能体一个 ## 小节，会话降一级用 ###。 */
+  function buildExportMarkdown(items, opts) {
+    opts = opts || {};
+    items = Array.isArray(items) ? items : [];
+
+    if (items.length <= 1) {
+      var only = items[0] || {};
+      return buildAgentMarkdown(only.agent, only.sessions, opts);
+    }
+
+    var totalSessions = 0;
+    var totalMessages = 0;
+    items.forEach(function (item) {
+      var sessions = (item && Array.isArray(item.sessions)) ? item.sessions : [];
+      totalSessions += sessions.length;
+      totalMessages += sessions.reduce(function (sum, s) {
+        return sum + (s && Array.isArray(s.messages) ? s.messages.length : 0);
+      }, 0);
+    });
+
+    var lines = [];
+    lines.push('# 小智聊天记录 · ' + items.length + ' 个智能体');
+    lines.push('');
+    lines.push('- 导出时间：' + formatDateTime(opts.exportedAt || new Date().toISOString(), false));
+    lines.push('- 智能体数：' + items.length);
+    lines.push('- 会话数：' + totalSessions);
+    lines.push('- 消息数：' + totalMessages);
+    lines.push('');
+
+    items.forEach(function (item) {
+      var section = renderAgentSection(item && item.agent, item && item.sessions, opts, 2).replace(/\s+$/, '');
+      lines.push('---');
+      lines.push('');
+      lines.push(section);
+      lines.push('');
+    });
+
     return lines.join('\n').replace(/\s+$/, '') + '\n';
+  }
+
+  /* 文件名：智能体名用横杠拼起来，再接导出时间。<智能体名>-<YYYYMMDD-HHmm>.md
+     名字太多时只留前几个，后面写「等 N 个智能体」，避免文件名超长写不出来。 */
+  var NAME_PART_MAX_BYTES = 150;
+
+  function buildExportFileName(agents, date) {
+    var list = Array.isArray(agents) ? agents : [];
+    var names = list.map(function (agent) { return safeFileName(agent && agent.agent_name); });
+    if (!names.length) names = ['未命名'];
+
+    var joined = names.join('-');
+    if (byteLength(joined) > NAME_PART_MAX_BYTES) {
+      var kept = [];
+      var used = 0;
+      for (var i = 0; i < names.length; i++) {
+        var cost = (kept.length ? 1 : 0) + byteLength(names[i]);
+        if (used + cost > NAME_PART_MAX_BYTES) break;
+        kept.push(names[i]);
+        used += cost;
+      }
+      var rest = names.length - kept.length;
+      if (!kept.length) kept.push(truncateBytes(names[0], NAME_PART_MAX_BYTES).trim() || '未命名');
+      joined = kept.join('-') + (rest > 0 ? '-等' + rest + '个智能体' : '');
+    }
+
+    return joined + '-' + formatFileStamp(date) + '.md';
   }
 
   root.XzMarkdown = {
@@ -201,9 +324,12 @@
     formatFileStamp: formatFileStamp,
     formatDuration: formatDuration,
     safeFileName: safeFileName,
+    truncateBytes: truncateBytes,
     speakerOf: speakerOf,
     renderMessage: renderMessage,
     renderSession: renderSession,
-    buildAgentMarkdown: buildAgentMarkdown
+    buildAgentMarkdown: buildAgentMarkdown,
+    buildExportMarkdown: buildExportMarkdown,
+    buildExportFileName: buildExportFileName
   };
 })(typeof self !== 'undefined' ? self : globalThis);

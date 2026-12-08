@@ -21,6 +21,7 @@
     resultPanel: document.getElementById('resultPanel'),
     resultTitle: document.getElementById('resultTitle'),
     fileList: document.getElementById('fileList'),
+    renameHint: document.getElementById('renameHint'),
     again: document.getElementById('again')
   };
 
@@ -139,9 +140,9 @@
   }
 
   function renderProgress(state) {
-    els.progressTitle.textContent = state.agentName
-      ? '正在导出：' + state.agentName
-      : '正在准备导出…';
+    els.progressTitle.textContent = state.step === '写入文件'
+      ? '正在写入文件…'
+      : (state.agentName ? '正在导出：' + state.agentName : '正在准备导出…');
     var detail = '智能体 ' + (state.done || 0) + ' / ' + (state.total || 0);
     if (state.chatTotal) detail += ' · 会话 ' + state.chatIndex + ' / ' + state.chatTotal;
     if (state.messages) detail += ' · 已取 ' + state.messages + ' 条消息';
@@ -171,17 +172,27 @@
       return;
     }
     var saved = state.files.filter(function (f) { return f.status === 'complete'; }).length;
-    els.resultTitle.textContent = state.status === 'cancelled'
-      ? '已取消，已保存 ' + saved + ' 个文件'
-      : '导出完成，已保存 ' + saved + ' / ' + state.files.length + ' 个文件';
+    if (state.status === 'cancelled') {
+      els.resultTitle.textContent = state.files.length
+        ? '已取消，已保存 ' + saved + ' 个文件'
+        : '已取消，没有写出文件';
+    } else {
+      els.resultTitle.textContent = '导出完成，已保存 ' + saved + ' / ' + state.files.length + ' 个文件';
+    }
     els.fileList.textContent = '';
+    var renamed = false;
     state.files.forEach(function (file) {
       var li = document.createElement('li');
       var text = file.name + ' · ' + statusLabel(file.status);
-      if (file.actualName) text += '（实际文件名：' + file.actualName + '）';
+      if (file.renamed) {
+        renamed = true;
+        text += '（浏览器实际存成：' + String(file.actualName).split(/[\\/]/).pop() + '）';
+      }
+      if (file.note) text += ' — ' + file.note;
       li.textContent = text;
       els.fileList.appendChild(li);
     });
+    els.renameHint.hidden = !renamed;
     show(els.resultPanel);
   }
 

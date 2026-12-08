@@ -30,6 +30,7 @@
       <button id="exportSelected" type="button">导出所选</button>
       <button id="exportAll" type="button" class="ghost">导出全部</button>
     </div>
+    <p class="muted hint">选中的智能体合并成一个 Markdown 文件，文件名是智能体名加导出时间。</p>
   </section>
 
   <section id="progressPanel" hidden>
@@ -45,6 +46,7 @@
     <p id="resultTitle" class="title"></p>
     <ul id="fileList" class="files"></ul>
     <p class="muted">文件保存在系统「下载」目录下的 <code>小智聊天记录</code> 文件夹里。</p>
+    <p id="renameHint" class="muted hint" hidden>文件名被浏览器或其他扩展改写了。若装有迅雷、IDM、图片下载器之类的下载工具，先停用它们再导出。</p>
     <div class="row">
       <button id="again" type="button" class="ghost">返回</button>
     </div>
